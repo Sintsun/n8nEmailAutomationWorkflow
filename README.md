@@ -1,106 +1,153 @@
+# n8n email automation workflow
 
----
+An n8n workflow that watches a Gmail inbox, sorts each new email into one of ten categories with xAI Grok, and saves it as a row in a Notion database. It suits anyone who wants a searchable, categorised log of incoming mail. The prompt, the categories and the Notion column names are in Traditional Chinese.
 
-# n8n Email Automation Workflow
+![n8n canvas: Gmail Trigger, Date & Time, appendix, Basic LLM Chain with the Grok model and output parser, then Notion](images/n8nworkflow.png)
 
-## Overview
-This project is an n8n workflow designed to automate the processing of Gmail emails. It collects emails daily, analyzes their content using the Grok AI model, categorizes them, checks for attachments, and stores the results in a Notion database.
-![n8n](images/n8nworkflow.png)
-## Features
-- **Daily Email Collection**: Automatically fetches emails using a scheduled trigger.
-- **Content Analysis**: Uses Grok (xAI) to classify emails into categories (e.g., High Priority, Meeting Related, etc.).
-- **Attachment Detection**: Checks for email attachments and records their presence.
-- **Notion Integration**: Stores email details (subject, date, category, attachment status) in a Notion database.
+## How it works
 
-## Prerequisites
-- **n8n**: Version 1.98.1 or later (self-hosted).
-- **Gmail API**: Configured with OAuth 2.0 credentials.
-- **xAI API**: Access to Grok with a valid API key.
-- **Notion API**: Set up with an Internal Integration Secret.
-- **Node.js**: For self-hosted n8n environment.
+```mermaid
+flowchart LR
+  gmail["Gmail Trigger<br/>polls every minute"]
+  date["Date & Time<br/>formats the date"]
+  appendix["appendix<br/>checks attachments"]
+  chain["Basic LLM Chain<br/>picks a category"]
+  notion["Notion<br/>creates a page"]
+  grok["xAI Grok<br/>grok-3-mini"]
+  parser["Structured<br/>Output Parser"]
+  db[("Notion<br/>email database")]
 
-## Installation
+  gmail --> date --> appendix --> chain --> notion --> db
+  grok -.->|"model"| chain
+  parser -.->|"JSON shape"| chain
+```
 
-### 1. Set Up n8n
-- Install n8n if not already done:
-  ```bash
-  npm install n8n -g
+1. **Gmail Trigger** checks the inbox every minute and starts the workflow when mail arrives.
+2. **Date & Time** turns Gmail's `internalDate` (milliseconds) into an ISO 8601 string.
+3. **appendix** sets `hasAttachment` by looking for a file name in the message parts.
+4. **Basic LLM Chain** sends the subject and Gmail's short snippet to Grok, which answers `{"category": "..."}`. The full email body is not sent.
+5. **Notion** creates one page that combines the original email, the date, the attachment flag and the category.
+
+The result in Notion looks like this:
+
+![Table with the columns title, sender, date, category, attachment and content, filled with three invented emails](images/notion-example-synthetic.png)
+
+*Illustration with invented emails.*
+
+## Categories
+
+The prompt asks for keyword matching: for example, "緊急" (urgent) maps to 高優先級 and "會議" (meeting) maps to 會議相關. Anything unclear becomes 其他.
+
+| Category | Meaning | Category | Meaning |
+| --- | --- | --- | --- |
+| 高優先級 | High priority | 個人 | Personal |
+| 會議相關 | Meetings | 財務相關 | Finance |
+| 工作 | Work | 項目更新 | Project updates |
+| 其他 | Other | 社交媒體 | Social media |
+| 廣告 | Advertising | 垃圾郵件 | Spam |
+
+To change the list, edit the prompt in **Basic LLM Chain** and the options of the Notion select column together.
+
+## Notion database
+
+Create a database with these properties. The names and types must match, because the **Notion** node refers to them directly.
+
+| Property | Type | Filled from |
+| --- | --- | --- |
+| Title column (標題 in the author's database) | Title | Email subject |
+| `寄件者` | Text | Sender (`From`) |
+| `內容` | Text | Gmail snippet |
+| `日期` | Date | Date & Time, in the `Asia/Hong_Kong` time zone |
+| `附件` | Checkbox | `hasAttachment` from appendix |
+| `分類` | Select | Category chosen by Grok |
+
+## Requirements
+
+- A self-hosted n8n. The workflow was documented with version 1.98.1 or later.
+- Node.js, if you install n8n with npm.
+- A Google Cloud project with the Gmail API enabled and an OAuth 2.0 client.
+- An xAI API key.
+- A Notion integration that has access to the database.
+
+The Grok model node ships with n8n, so no community node is needed.
+
+## Setup
+
+1. Install and start n8n:
+
+   ```bash
+   npm install n8n -g
+   n8n
+   ```
+
+2. Prepare the three accounts:
+
+   | Service | Steps | n8n credential |
+   | --- | --- | --- |
+   | Gmail | In the [Google Cloud Console](https://console.cloud.google.com/), enable the Gmail API and create an OAuth 2.0 client | Gmail OAuth2 |
+   | xAI | Create an API key at [x.ai/api](https://x.ai/api) | xAI |
+   | Notion | Create an integration at [My integrations](https://www.notion.so/my-integrations), copy its secret, then share the database with the integration | Notion API |
+
+3. In n8n, create a workflow, choose **Import from File** and select [n8nEmailAutomationWorkflow.json](n8nEmailAutomationWorkflow.json).
+
+4. Select your own credentials in **Gmail Trigger**, **xAI Grok Chat Model** and **Notion**. The export only keeps references to the author's credentials.
+
+5. In **Notion**, choose your own database. The export still points to the original one.
+
+6. Send yourself a few test emails, such as "Urgent meeting" and "20% discount", run the workflow, and check the new rows.
+
+7. Activate the workflow.
+
+## Node reference
+
+| Node | Type | Settings that matter |
+| --- | --- | --- |
+| Gmail Trigger | Trigger | Polls every minute, no filters, simplified output |
+| Date & Time | Code | Reads `internalDate`, returns `formattedDate` |
+| appendix | Code | Reads `payload.parts`, returns `hasAttachment`; returns `false` on any error |
+| Basic LLM Chain | AI chain | Prompt uses `Subject` and `snippet` from Gmail Trigger |
+| xAI Grok Chat Model | Model | `grok-3-mini` |
+| Structured Output Parser | Parser | Example shape `{"category": "分類標籤"}` |
+| Notion | Action | Creates a database page |
+
+## Known limitations
+
+These come from reading the exported workflow and running its two code nodes on sample values.
+
+- **Dates are saved eight hours early.** **Date & Time** takes the UTC time and labels it `+08:00`. An email received at 09:30 in Hong Kong becomes `01:30+08:00`. Replace the code with:
+
+  ```js
+  const ms = parseInt($input.first().json.internalDate);
+  const hk = new Date(ms + 8 * 60 * 60 * 1000);
+  return {
+    formattedDate: hk.toISOString().replace('Z', '+08:00')
+  };
   ```
-- Start n8n:
-  ```bash
-  n8n
-  ```
 
-### 2. Configure APIs
-- **Gmail**:
-  - Create a project in [Google Cloud Console](https://console.developers.google.com/).
-  - Enable Gmail API and set up OAuth 2.0 credentials.
-  - Note the Client ID and Client Secret.
-- **xAI (Grok)**:
-  - Sign up at [x.ai/api](https://x.ai/api) to obtain an API key.
-- **Notion**:
-  - Create a new integration at [Notion My Integrations](https://www.notion.so/my-integrations).
-  - Copy the Internal Integration Secret.
-
-### 3. Install Additional Nodes
-- If the Grok node is not available, install the community node:
-  ```bash
-  git clone https://github.com/jvkassi/n8n-nodes-grok
-  ```
-- Place it in the `nodes` directory of your n8n installation and restart.
-
-## Workflow Setup
-
-### 1. Nodes and Configuration
-- **Schedule Trigger**:
-  - Set to run daily at 9:00 AM HKT.
-- **Gmail Trigger**:
-  - Configure with OAuth credentials to fetch new emails.
-- **Basic LLM Chain (Grok)**:
-  - Set prompt to analyze email content and return a category:
-    ```
-    請根據以下郵件內容，生成一個分類標籤（選項：高優先級、會議相關、工作、其他、廣告、個人、財務相關、項目更新、社交媒體、垃圾郵件）。郵件主旨：{{ $json.subject }}，郵件內容：{{ $json.text }}。請根據關鍵詞匹配分類，例如“緊急”對應“高優先級”，“會議”對應“會議相關”，其他情況選擇“其他”。只返回分類標籤，例如"高優先級"。
-    ```
-  - Use xAI API key as credential.
-- **Function**:
-  - Check for attachments:
-    ```
-    try {
-      const payload = $json.payload || {};
-      const parts = payload.parts || [];
-      const hasAttachment = parts.some(part => part && part.filename);
-      return {
-        hasAttachment: hasAttachment
-      };
-    } catch (e) {
-      return {
-        hasAttachment: false
-      };
-    }
-    ```
-- **Date & Time**:
-  - Convert `$json.date` to ISO 8601 format (e.g., `2025-06-16T00:29:00+08:00`).
-- **Notion**:
-  - Map fields:
-    - `Title`: `$json.subject`
-    - `日期.date.start`: `$node["Date & Time"].json["formatted"]`
-    - `分類`: `$node["Basic LLM Chain"].json["category"]`
-    - `附件`: `$json.hasAttachment`
-
-### 2. Test the Workflow
-- Send test emails with varied content (e.g., "Urgent Meeting", "20% Discount").
-- Execute the workflow and verify Notion updates.
-![Notion](images/Notion.png)
-## Usage
-- Collecting and processing emails.
-- Categories and attachment status are stored in the Notion database for review.
+- **The attachment box stays empty.** With simplified output, the trigger asks Gmail for headers only, so `payload.parts` is missing and `hasAttachment` is always `false`. To detect attachments, turn **Simplify** off in **Gmail Trigger**, look at the fields it then returns, and update the expressions in the later nodes to match.
+- **Only the first email of each poll is saved.** Both code nodes use `.first()` and return one item. If two emails arrive within the same minute, the second is skipped. To handle every email, set both nodes to **Run Once for Each Item**, then read `$json.internalDate` in **Date & Time** and `$('Gmail Trigger').item.json.payload` in **appendix**.
+- **Email text goes to outside services.** Subjects and snippets are sent to xAI, and those plus the sender are stored in Notion. Add a filter to **Gmail Trigger** if some mail should stay out.
 
 ## Troubleshooting
-- **Invalid Date Error**: Ensure the Date & Time node correctly converts `$json.date` to ISO 8601 format.
-- **Grok Returns "Other"**: Check if `$json.subject` and `$json.text` contain data; optimize the prompt with keyword rules.
-- **Attachment Detection Fails**: Verify `payload.parts` or use `$json.attachments` if available.
+
+| Symptom | What to check |
+| --- | --- |
+| Invalid date error | **Date & Time** needs `internalDate` from the trigger. Look at the trigger's output |
+| Everything is classified as 其他 | Check that `Subject` and `snippet` contain text, then add keyword rules to the prompt |
+| Notion reports a missing property | A column name or type differs from the [table above](#notion-database) |
+| Notion cannot find the database | The database is not shared with your integration, or the node still points to the original one |
+
+## Repository files
+
+```text
+.
+├── n8nEmailAutomationWorkflow.json      n8n workflow export
+├── images/
+│   ├── n8nworkflow.png                  canvas screenshot
+│   └── notion-example-synthetic.png     Notion table with invented emails
+└── README.md
+```
 
 ## Contributing
-Feel free to fork this repository, submit issues, or pull requests to improve the workflow.
 
-
+Forks, issues and pull requests are welcome.
